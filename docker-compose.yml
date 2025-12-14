@@ -1,0 +1,87 @@
+version: '3.8'
+
+services:
+  # MinIO для объектного хранилища
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - weather_network
+
+  # ClickHouse для базы данных
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: clickhouse
+    ports:
+      - "8123:8123"
+      - "9010:9000"
+    environment:
+      CLICKHOUSE_DB: weather
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: clickhouse
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./init_clickhouse.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - weather_network
+
+  # Prefect Server
+  prefect-server:
+    image: prefecthq/prefect:2-python3.11
+    container_name: prefect-server
+    ports:
+      - "4200:4200"
+    environment:
+      - PREFECT_SERVER_API_HOST=0.0.0.0
+      - PREFECT_UI_API_URL=http://localhost:4200/api
+    command: [ "prefect","server","start","--host","0.0.0.0","--port","4200" ]
+    networks:
+      - weather_network
+
+  # Prefect Worker
+  prefect-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: prefect-worker
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 8123
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_DB: weather
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
+    depends_on:
+      - prefect-server
+      - minio
+      - clickhouse
+    volumes:
+      - ./weather_etl.py:/app/weather_etl.py
+      - ./wait_prefect.py:/app/wait_prefect.py
+    networks:
+      - weather_network
+    command: >
+      sh -c "python /app/wait_prefect.py && python /app/weather_etl.py"
+    restart: unless-stopped
+
+volumes:
+  minio_data:
+  clickhouse_data:
+
+networks:
+  weather_network:
+    driver: bridge
